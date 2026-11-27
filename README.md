@@ -182,6 +182,8 @@ DATABASE_URL=sqlite:////absolute/path/test_platform.db python -m backend.app.wor
 - 企业微信、飞书和钉钉 Webhook
 - AI 服务 Base URL、模型与 API Key
 
+在“AI 模型配置”中填写公网 HTTPS Base URL 和 API Key 后，默认模型菜单会自动加载兼容服务的 `/models` 列表，无需先保存。若服务不提供列表，可手动填写模型 ID；选好模型后点击“保存设置”。
+
 XMind 的普通解析不依赖 AI；异步 AI 生成需要先配置可用的 AI 服务。
 
 ## 常用命令

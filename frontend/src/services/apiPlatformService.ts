@@ -694,6 +694,15 @@ export function createApiPlatformService({
       });
     },
 
+    async listAiModels(input, signal) {
+      // 使用请求体传输密钥，避免将其写入 URL。
+      return request('/settings/models', {
+        method: 'POST',
+        body: JSON.stringify(input),
+        signal,
+      });
+    },
+
     async testWebhookConnection(input) {
       return request('/settings/test-webhook', {
         method: 'POST',

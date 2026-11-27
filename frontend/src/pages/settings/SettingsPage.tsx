@@ -16,6 +16,7 @@ import { PageHeader } from '../../components/PageHeader';
 import { useAuth } from '../../services/AuthContext';
 import { usePlatformService } from '../../services/PlatformServiceContext';
 import type { NotificationChannel, SystemSettings } from '../../services/contracts';
+import { AiModelSettings } from './AiModelSettings';
 import './settings.css';
 
 const { TextArea } = Input;
@@ -24,15 +25,6 @@ const notificationChannels: Array<{ key: NotificationChannel; label: string }> =
   { key: 'wechatWork', label: '企微' },
   { key: 'feishu', label: '飞书' },
   { key: 'dingtalk', label: '钉钉' },
-];
-
-const modelOptions = [
-  { value: 'gpt-5.6', label: 'GPT-5.6（最新 ChatGPT）' },
-  { value: 'gpt-4.1-mini', label: 'GPT-4.1 mini' },
-  { value: 'gpt-4.1', label: 'GPT-4.1' },
-  { value: 'deepseek-chat', label: 'DeepSeek Chat' },
-  { value: 'deepseek-reasoner', label: 'DeepSeek Reasoner' },
-  { value: 'qwen-plus', label: 'Qwen Plus' },
 ];
 
 function validateUniqueName(
@@ -64,6 +56,7 @@ export function SettingsPage() {
   );
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [savedAi, setSavedAi] = useState<SystemSettings['ai']>();
   const [profileName, setProfileName] = useState(user?.name ?? '');
   const [profileAvatar, setProfileAvatar] = useState(user?.avatar);
   const [newPassword, setNewPassword] = useState('');
@@ -90,7 +83,10 @@ export function SettingsPage() {
     void service
       .getSystemSettings()
       .then((settings) => {
-        if (active) form.setFieldsValue(settings);
+        if (active) {
+          form.setFieldsValue(settings);
+          setSavedAi(settings.ai);
+        }
       })
       .catch(() => {
         void message.error('设置加载失败');
@@ -107,7 +103,16 @@ export function SettingsPage() {
   const saveSettings = async () => {
     setSaving(true);
     try {
-      await service.updateSystemSettings(form.getFieldsValue(true));
+      const values = form.getFieldsValue(true);
+      // 保存和自动发现统一去除粘贴的首尾空白，保持 XMind 实际使用的连接一致。
+      const ai = {
+        apiKey: values.ai.apiKey.trim(),
+        baseUrl: values.ai.baseUrl.trim(),
+        defaultModel: values.ai.defaultModel.trim(),
+      };
+      const settings = await service.updateSystemSettings({ ...values, ai });
+      // 保存后的连接成为模型发现判断密钥归属的新基准。
+      setSavedAi(settings.ai);
       void message.success('设置已保存');
     } catch {
       void message.error('设置保存失败');
@@ -467,35 +472,7 @@ export function SettingsPage() {
     {
       key: 'ai',
       label: 'AI 模型配置',
-      children: (
-        <div className="settings-form-grid">
-          <Form.Item
-            name={['ai', 'apiKey']}
-            label="LLM API Key"
-            rules={[{ required: true, message: '请输入 LLM API Key' }]}
-          >
-            <Input.Password autoComplete="new-password" placeholder="输入 API Key" />
-          </Form.Item>
-          <Form.Item
-            name={['ai', 'defaultModel']}
-            label="默认模型"
-            rules={[{ required: true, message: '请选择默认模型' }]}
-          >
-            <Select options={modelOptions} placeholder="选择默认模型" />
-          </Form.Item>
-          <Form.Item
-            className="settings-form-grid__wide"
-            name={['ai', 'baseUrl']}
-            label="LLM Base URL"
-            rules={[
-              { required: true, message: '请输入 LLM Base URL' },
-              { type: 'url', message: '请输入有效的 URL' },
-            ]}
-          >
-            <Input placeholder="https://api.openai.com/v1" />
-          </Form.Item>
-        </div>
-      ),
+      children: <AiModelSettings active={activeTab === 'ai'} savedConnection={savedAi} />,
     },
   ];
 

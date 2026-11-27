@@ -344,6 +344,14 @@ export interface TestWebhookConnectionInput {
   webhookUrl: string;
 }
 
+/** 模型目录使用表单中的连接信息，不需要保存设置。 */
+export type ModelCatalogInput = Pick<SystemSettings['ai'], 'baseUrl' | 'apiKey'>;
+
+/** 服务商当前返回的、可直接保存为默认模型的 ID。 */
+export interface ModelCatalog {
+  models: string[];
+}
+
 export interface TestConnectionResult {
   success: boolean;
   message: string;
@@ -625,6 +633,8 @@ export interface PlatformService {
   ): Promise<PermissionRole>;
   getSystemSettings(): Promise<SystemSettings>;
   updateSystemSettings(settings: SystemSettings): Promise<SystemSettings>;
+  /** 查询指定连接的模型目录；表单修改后可取消旧请求。 */
+  listAiModels(input: ModelCatalogInput, signal?: AbortSignal): Promise<ModelCatalog>;
   testWebhookConnection(input: TestWebhookConnectionInput): Promise<TestConnectionResult>;
   startUiExecution(input: UiExecutionInput): Promise<ExecutionStart>;
   /** 获取每个 UI 用例最近一次持久化执行结果，用于页面刷新后恢复状态。 */

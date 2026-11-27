@@ -612,6 +612,11 @@ export function createMockPlatformService({ delay = 120 }: MockServiceOptions = 
       return respond(systemSettings);
     },
 
+    async listAiModels() {
+      // 演示模式不访问第三方，仅用已配置的模型模拟目录。
+      return respond({ models: [systemSettings.ai.defaultModel] });
+    },
+
     async testWebhookConnection({ webhookUrl }) {
       return respond({
         success: true,
