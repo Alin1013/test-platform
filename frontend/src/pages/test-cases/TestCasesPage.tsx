@@ -645,7 +645,9 @@ export function TestCasesPage() {
         className={`test-cases-layout${isModulePanelCollapsed ? ' is-module-panel-collapsed' : ''}`}
         style={{ '--module-panel-width': `${modulePanelWidth}px` } as CSSProperties}
       >
+        {/* 切换用例类型时卸载旧目录树，避免移动弹窗混用两个类型的目录。 */}
         <ModuleTreePanel
+          key={type}
           selectedModule={selectedModule}
           width={modulePanelWidth}
           hidden={isModulePanelCollapsed}

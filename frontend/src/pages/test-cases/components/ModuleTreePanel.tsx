@@ -1,5 +1,5 @@
 /**
- * 模块树面板：展示/筛选模块、增删改模块，并支持拖拽与键盘调整宽度。
+ * 模块树面板：展示/筛选与管理目录，并支持拖拽与键盘调整宽度。
  */
 import {
   CaretDownOutlined,
@@ -8,7 +8,7 @@ import {
   MenuFoldOutlined,
   PlusOutlined,
 } from '@ant-design/icons';
-import { App, Button, Dropdown, Input, Modal, Tooltip } from 'antd';
+import { App, Button, Dropdown, Input, Modal, Select, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { usePlatformService } from '../../../services/PlatformServiceContext';
@@ -18,6 +18,7 @@ import { visibleModuleTree } from '../moduleOptions';
 interface ModuleNode {
   id: string;
   label: string;
+  parentId?: string;
   children?: ModuleNode[];
 }
 
@@ -35,6 +36,7 @@ interface ModuleTreePanelProps {
 const MIN_PANEL_WIDTH = 220;
 const MAX_PANEL_WIDTH = 420;
 const KEYBOARD_RESIZE_STEP = 16;
+const ROOT_DESTINATION = '';
 
 function clampPanelWidth(width: number) {
   // 面板宽度限制在 MIN..MAX 之间。
@@ -51,15 +53,17 @@ function toModuleNodes(modules: TestModule[]): ModuleNode[] {
   return visibleModuleTree(modules).map((module) => ({
     id: module.id,
     label: module.name,
+    parentId: module.parentId,
     children: toModuleNodes(module.children),
   }));
 }
 
 type DialogState =
-  // 弹窗状态机：重命名 / 新增子目录 / 新增根目录 / 删除。
+  // 移动与命名分开，避免误把目标目录作为新名称提交。
   | { type: 'rename'; node: ModuleNode }
   | { type: 'add'; node: ModuleNode }
   | { type: 'addRoot' }
+  | { type: 'move'; node: ModuleNode }
   | { type: 'delete'; node: ModuleNode }
   | null;
 
@@ -96,6 +100,22 @@ function findNode(nodes: ModuleNode[], nodeId: string): ModuleNode | undefined {
   return undefined;
 }
 
+/** 展平可移动到的层级路径，并保留展开目标位置所需的祖先 ID。 */
+function moveTargets(nodes: ModuleNode[], sourceId: string, path: ModuleNode[] = []) {
+  const targets: Array<{ value: string; label: string; expandIds: string[] }> = [];
+  for (const node of nodes) {
+    if (node.id === sourceId) continue;
+    const nextPath = [...path, node];
+    targets.push({
+      value: node.id,
+      label: nextPath.map((item) => item.label).join(' / '),
+      expandIds: nextPath.map((item) => item.id),
+    });
+    targets.push(...moveTargets(node.children ?? [], sourceId, nextPath));
+  }
+  return targets;
+}
+
 export function ModuleTreePanel({
   selectedModule,
   width,
@@ -113,8 +133,18 @@ export function ModuleTreePanel({
   const [expandedNodeIds, setExpandedNodeIds] = useState<Set<string>>(() => new Set());
   const [dialog, setDialog] = useState<DialogState>(null);
   const [draftName, setDraftName] = useState('');
+  const [destinationId, setDestinationId] = useState<string>();
   const [isMutating, setIsMutating] = useState(false);
   const resizeOrigin = useRef<{ pointerX: number; width: number } | null>(null);
+
+  // 保留顶层选项与用户目录的区别，并隐藏当前父目录，避免提交无变化的移动。
+  const destinationOptions = dialog?.type === 'move'
+    ? [
+        { value: ROOT_DESTINATION, label: '根目录（无上级）', expandIds: [] },
+        ...moveTargets(moduleTree, dialog.node.id),
+      ].filter((option) => option.value !== (dialog.node.parentId ?? ROOT_DESTINATION))
+    : [];
+  const destination = destinationOptions.find((option) => option.value === destinationId);
 
   const reloadModules = async () => {
     // 从服务端重新拉取当前用例类型的模块树（增删改成功后调用）。
@@ -156,23 +186,28 @@ export function ModuleTreePanel({
     };
   }, [onWidthChange]);
 
-  const openDialog = (type: Exclude<DialogState, null>['type'], node: ModuleNode) => {
-    setDraftName(type === 'rename' ? node.label : '');
-    setDialog({ type, node } as DialogState);
-  };
-
   const handleMenuClick = (node: ModuleNode, key: string) => {
-    if (key === 'delete') {
-      setDialog({ type: 'delete', node });
-      return;
+    switch (key) {
+      case 'add':
+      case 'rename':
+        setDraftName(key === 'rename' ? node.label : '');
+        setDialog({ type: key, node });
+        break;
+      case 'move':
+        setDestinationId(undefined);
+        setDialog({ type: key, node });
+        break;
+      case 'delete':
+        setDialog({ type: key, node });
+        break;
     }
-    openDialog(key as 'rename' | 'add', node);
   };
 
   const menuFor = (node: ModuleNode): MenuProps => ({
     items: [
       { key: 'add', label: '新增子目录' },
       { key: 'rename', label: '重命名' },
+      { key: 'move', label: '移动目录' },
       { type: 'divider' },
       { key: 'delete', label: '删除', danger: true },
     ],
@@ -182,7 +217,7 @@ export function ModuleTreePanel({
   const submitName = async () => {
     // 新增/重命名：先乐观更新 UI，请求成功后刷新；失败则回滚并提示。
     const label = draftName.trim();
-    if (!label || !dialog || dialog.type === 'delete') return;
+    if (!label || !dialog || dialog.type === 'delete' || dialog.type === 'move') return;
 
     const currentDialog = dialog;
     setIsMutating(true);
@@ -217,6 +252,38 @@ export function ModuleTreePanel({
     } catch (error) {
       await reloadModules().catch(() => undefined);
       void message.error(error instanceof Error ? error.message : '保存模块失败');
+    } finally {
+      setIsMutating(false);
+    }
+  };
+
+  /** 只提交父目录变更，成功后展开目标路径并维持当前用例筛选。 */
+  const submitMove = async () => {
+    if (dialog?.type !== 'move' || !destination || isMutating) return;
+    const sourceId = dialog.node.id;
+    const parentId = destination.value || null;
+    setIsMutating(true);
+    try {
+      const updated = await service.updateTestModule(sourceId, { parentId });
+      // 成功响应只含单个目录，先保留本地子树，再用服务端树同步顺序和层级。
+      setModuleTree((nodes) => {
+        const source = findNode(nodes, sourceId);
+        if (!source || (parentId && !findNode(nodes, parentId))) return nodes;
+        const moved = { ...source, parentId: updated.parentId };
+        const remaining = removeNode(nodes, sourceId);
+        return parentId
+          ? updateNode(remaining, parentId, (target) => ({
+              ...target,
+              children: [...(target.children ?? []), moved],
+            }))
+          : [...remaining, moved];
+      });
+      setExpandedNodeIds((current) => new Set([...current, ...destination.expandIds]));
+      await reloadModules().catch(() => undefined);
+      setDialog(null);
+      void message.success('目录已移动');
+    } catch (error) {
+      void message.error(error instanceof Error ? error.message : '移动目录失败');
     } finally {
       setIsMutating(false);
     }
@@ -404,6 +471,32 @@ export function ModuleTreePanel({
           value={draftName}
           onChange={(event) => setDraftName(event.target.value)}
           onPressEnter={submitName}
+        />
+      </Modal>
+
+      <Modal
+        title="移动目录"
+        open={dialog?.type === 'move'}
+        destroyOnHidden
+        okText="移动"
+        cancelText="取消"
+        closable={!isMutating}
+        onOk={submitMove}
+        onCancel={() => { if (!isMutating) setDialog(null); }}
+        okButtonProps={{ 'aria-label': '移动', disabled: !destination, loading: isMutating }}
+        cancelButtonProps={{ 'aria-label': '取消', disabled: isMutating }}
+      >
+        <p>将「{dialog?.type === 'move' ? dialog.node.label : ''}」及其子目录、用例移至：</p>
+        <Select
+          aria-label="目标目录"
+          placeholder="请选择目标目录"
+          style={{ width: '100%' }}
+          value={destinationId}
+          options={destinationOptions}
+          notFoundContent={destinationOptions.length ? '没有匹配的目录' : '没有可移动到的目录'}
+          showSearch={{ optionFilterProp: 'label' }}
+          disabled={isMutating}
+          onChange={setDestinationId}
         />
       </Modal>
 

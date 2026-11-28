@@ -472,9 +472,10 @@ export function createApiPlatformService({
     },
 
     async updateTestModule(moduleId: string, input: UpdateTestModuleInput) {
+      // JSON 保留 null 表示根目录，省略 undefined 则不会修改父级。
       const module = await request<ApiTestModule>(`/modules/${encodeURIComponent(moduleId)}`, {
         method: 'PATCH',
-        body: JSON.stringify({ name: input.name }),
+        body: JSON.stringify({ name: input.name, parent_id: input.parentId }),
       });
       return mapModule(module);
     },

@@ -302,17 +302,37 @@ export function createMockPlatformService({ delay = 120 }: MockServiceOptions = 
     },
 
     async updateTestModule(moduleId: string, input: UpdateTestModuleInput) {
+      if (input.name === undefined && input.parentId === undefined) {
+        throw new Error('没有要修改的目录字段');
+      }
       const existing = findModuleById(modules, moduleId);
       if (!existing) throw new Error('模块不存在');
-      const name = input.name.trim();
+      const name = input.name === undefined ? existing.name : input.name.trim();
       if (!name) throw new Error('模块名称不能为空');
+      const parentId = input.parentId === undefined ? existing.parentId : input.parentId ?? undefined;
+      if (parentId && input.parentId !== undefined) {
+        const target = findModuleById(modules, parentId);
+        if (!target || target.projectId !== existing.projectId || target.moduleType !== existing.moduleType) {
+          throw new Error('目标目录不存在或不在当前项目和用例类型下');
+        }
+        if (findModuleById([existing], parentId)) throw new Error('不能移动到目录自身或其子目录');
+      }
       const siblings = flattenModules(modules)
-        .filter((module) => module.parentId === existing.parentId && module.id !== moduleId);
+        .filter((module) => module.parentId === parentId && module.id !== moduleId &&
+          module.projectId === existing.projectId && module.moduleType === existing.moduleType);
       if (siblings.some((module) => module.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
         throw new Error('同级模块名称已存在');
       }
-      const updated = { ...existing, name };
-      modules = updateModule(modules, moduleId, () => updated);
+      const updated = { ...existing, name, parentId };
+      if (parentId === existing.parentId) {
+        modules = updateModule(modules, moduleId, () => updated);
+      } else {
+        // 换父级时重新挂载同一子树，子目录和用例的模块 ID 保持不变。
+        const remaining = removeModule(modules, moduleId);
+        modules = parentId
+          ? updateModuleChildren(remaining, parentId, (children) => [...children, updated])
+          : [...remaining, updated];
+      }
       return respond(updated);
     },
 

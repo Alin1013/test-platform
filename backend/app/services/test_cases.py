@@ -17,16 +17,7 @@ def module_tree(session: Session, project_id: int, module_type: str | None = Non
         query = query.where(Module.module_type == module_type)
     modules = session.scalars(query.order_by(Module.id)).all()
     # 先建立索引再挂载父子关系，避免递归查询数据库。
-    nodes = {
-        module.id: {
-            "id": module.id,
-            "name": module.name,
-            "project_id": module.project_id,
-            "module_type": module.module_type,
-            "children": [],
-        }
-        for module in modules
-    }
+    nodes = {module.id: _serialize_module(module) for module in modules}
     roots = []
     for module in modules:
         node = nodes[module.id]
@@ -37,29 +28,57 @@ def module_tree(session: Session, project_id: int, module_type: str | None = Non
     return roots
 
 
+def _begin_module_write(session: Session) -> None:
+    """在 SQLite 中先取得写锁，再读取待变更目录树和校验名称。"""
+    if session.get_bind().dialect.name == "sqlite":
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def _lock_module_scope(session: Session, project_id: int, module_type: str) -> dict[str, Module]:
+    """按稳定顺序锁定同项目同类型目录，返回校验所用的最新快照。"""
+    query = (
+        select(Module)
+        .where(Module.project_id == project_id, Module.module_type == module_type)
+        .order_by(Module.id)
+        .execution_options(populate_existing=True)
+    )
+    if session.get_bind().dialect.name != "sqlite":
+        # 等待行锁后重新读取快照，纳入持锁事务期间新增的同级目录。
+        session.scalars(query.with_for_update()).all()
+    return {
+        module.id: module
+        for module in session.scalars(query)
+    }
+
+
+def _find_same_name(
+    modules: dict[str, Module], parent_id: str | None, name: str, *, exclude_id: str | None = None
+) -> Module | None:
+    """比较目标层的同级名称，两侧都用 Unicode 规则处理大小写。"""
+    normalized = name.casefold()
+    return next(
+        (
+            module for module in modules.values()
+            if module.id != exclude_id
+            and module.parent_id == parent_id
+            and module.name.casefold() == normalized
+        ),
+        None,
+    )
+
+
 def create_module(session: Session, payload: TestModuleCreate) -> tuple[dict, bool]:
     """创建模块；同级同名模块已存在时返回 (已存在模块, False)。"""
     name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=422, detail="Module name is required")
 
-    if payload.parent_id:
-        parent = session.get(Module, payload.parent_id)
-        if (
-            parent is None
-            or parent.project_id != payload.project_id
-            or parent.module_type != payload.module_type
-        ):
-            raise HTTPException(status_code=404, detail="Parent module not found")
+    _begin_module_write(session)
+    modules = _lock_module_scope(session, payload.project_id, payload.module_type)
+    if payload.parent_id is not None and payload.parent_id not in modules:
+        raise HTTPException(status_code=404, detail="Parent module not found")
 
-    existing = session.scalar(
-        select(Module).where(
-            Module.project_id == payload.project_id,
-            Module.parent_id == payload.parent_id,
-            Module.module_type == payload.module_type,
-            func.lower(Module.name) == name.lower(),
-        )
-    )
+    existing = _find_same_name(modules, payload.parent_id, name)
     if existing is not None:
         return _serialize_module(existing), False
 
@@ -75,40 +94,64 @@ def create_module(session: Session, payload: TestModuleCreate) -> tuple[dict, bo
     return _serialize_module(module), True
 
 
-def update_module(session: Session, module_id: str, payload: TestModuleUpdate) -> dict:
-    """重命名模块，同级重名返回 409。"""
+def _check_module_destination(module_id: str, parent_id: str | None, modules: dict[str, Module]) -> None:
+    """在同项目、同类型目录中沿目标的祖先链检查环；根目录没有父节点。"""
+    seen = {module_id}
+    while parent_id is not None:
+        if parent_id in seen:
+            raise HTTPException(status_code=422, detail="不能移动到目录自身或其子目录")
+        parent = modules.get(parent_id)
+        if parent is None:
+            raise HTTPException(status_code=404, detail="目标目录不存在或不在当前项目和用例类型下")
+        seen.add(parent_id)
+        parent_id = parent.parent_id
+
+
+def _lock_scope_for_module(session: Session, module_id: str) -> tuple[Module, dict[str, Module]]:
+    """在读取父子关系前序列化目录修改，返回源模块和校验所需的目录快照。"""
+    _begin_module_write(session)
     module = session.get(Module, module_id)
     if module is None:
         raise HTTPException(status_code=404, detail="Module not found")
+    modules = _lock_module_scope(session, module.project_id, module.module_type)
+    current = modules.get(module_id)
+    if current is None:
+        raise HTTPException(status_code=404, detail="Module not found")
+    return current, modules
 
-    name = payload.name.strip()
+
+def update_module(session: Session, module_id: str, payload: TestModuleUpdate) -> dict:
+    """更新 module_id 的非省略字段，校验目标层级及同级重名后返回模块。"""
+    fields = payload.model_fields_set
+    if not fields:
+        raise HTTPException(status_code=422, detail="没有要修改的目录字段")
+    module, modules = _lock_scope_for_module(session, module_id)
+    is_move = "parent_id" in fields
+    if is_move:
+        _check_module_destination(module_id, payload.parent_id, modules)
+
+    parent_id = payload.parent_id if is_move else module.parent_id
+    name = (payload.name or "").strip() if "name" in fields else module.name
     if not name:
         raise HTTPException(status_code=422, detail="Module name is required")
-    duplicate = session.scalar(
-        select(Module).where(
-            Module.id != module_id,
-            Module.project_id == module.project_id,
-            Module.module_type == module.module_type,
-            Module.parent_id == module.parent_id,
-            func.lower(Module.name) == name.lower(),
-        )
-    )
+    duplicate = _find_same_name(modules, parent_id, name, exclude_id=module_id)
     if duplicate is not None:
         raise HTTPException(
             status_code=409,
             detail="同级模块名称已存在",
         )
 
+    # 用例和子目录引用的是稳定的模块 ID，只更新这个模块的父关系。
     module.name = name
+    module.parent_id = parent_id
     session.commit()
     return _serialize_module(module)
 
 
 def delete_module(session: Session, module_id: str) -> None:
     """删除模块及其全部子孙模块；含用例的模块拒绝删除。"""
-    module = session.get(Module, module_id)
-    if module is None:
-        raise HTTPException(status_code=404, detail="Module not found")
+    # 删除前沿用移动的锁范围，防止已经移出的子目录仍被旧的子树快照删除。
+    _lock_scope_for_module(session, module_id)
 
     module_ids = [module_id]
     index = 0

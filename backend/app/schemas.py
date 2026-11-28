@@ -153,11 +153,12 @@ class TestModuleCreate(BaseModel):
 
 
 class TestModuleUpdate(BaseModel):
-    """模块更新：仅支持重命名。"""
+    """模块更新：省略字段则保持原值，parent_id 为 null 时移到根目录。"""
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(min_length=1, max_length=128)
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    parent_id: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class UiStep(BaseModel):

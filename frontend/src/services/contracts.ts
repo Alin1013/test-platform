@@ -75,7 +75,9 @@ export interface CreateTestModuleInput {
 }
 
 export interface UpdateTestModuleInput {
-  name: string;
+  name?: string;
+  /** 不传时保留父目录；传 null 时移到根目录。 */
+  parentId?: string | null;
 }
 
 // ===== API 自动化详情 =====

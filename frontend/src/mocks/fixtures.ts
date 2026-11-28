@@ -15,10 +15,11 @@ export const initialTestModules: TestModule[] = [
     name: '核心模块',
     projectId: 1,
     moduleType: 'functional',
+    // 树中隐藏内置分组时，子目录仍保留真实的父目录 ID。
     children: [
-      { id: 'auth', name: '鉴权', projectId: 1, moduleType: 'functional', children: [] },
-      { id: 'payments', name: '支付', projectId: 1, moduleType: 'functional', children: [] },
-      { id: 'profile', name: '用户资料', projectId: 1, moduleType: 'functional', children: [] },
+      { id: 'auth', name: '鉴权', parentId: 'core', projectId: 1, moduleType: 'functional', children: [] },
+      { id: 'payments', name: '支付', parentId: 'core', projectId: 1, moduleType: 'functional', children: [] },
+      { id: 'profile', name: '用户资料', parentId: 'core', projectId: 1, moduleType: 'functional', children: [] },
     ],
   },
 ];
