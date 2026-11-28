@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from ..dependencies import get_session
+from ..dependencies import get_current_user, get_session
 from ..xmind_schemas import (
     XMindCaseUpdateRequest,
     XMindConfirmRequest,
@@ -120,6 +120,12 @@ def retry_xmind_task(task_id: int, session: Session = Depends(get_session)) -> d
 def cancel_xmind_task(task_id: int, session: Session = Depends(get_session)) -> dict:
     """POST /tasks/{id}/cancel：取消排队中或生成中的任务。"""
     return xmind.cancel_generation_task(session, task_id)
+
+
+@router.post("/tasks/{task_id}/cases/approve-all", dependencies=[Depends(get_current_user)])
+def approve_all_xmind_task_cases(task_id: int, session: Session = Depends(get_session)) -> dict:
+    """在请求会话中通过 task_id 的全部预览用例，返回更新后的任务详情，不入库。"""
+    return xmind.approve_all_xmind_task_cases(session, task_id)
 
 
 @router.patch("/tasks/{task_id}/cases/{case_id}")

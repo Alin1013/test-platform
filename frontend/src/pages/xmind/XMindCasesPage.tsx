@@ -94,7 +94,7 @@ export function XMindCasesPage() {
 
   const handleTaskChange = useCallback((nextDetail: XMindTaskDetail) => {
     // 审核字段变更/合并后回传最新详情，并同步任务列表中的状态（如合并后变为 COMPLETED）。
-    setDetail(nextDetail);
+    setDetail((current) => (current?.id === nextDetail.id ? nextDetail : current));
     setTasks((current) =>
       current?.map((item) => (item.id === nextDetail.id ? { ...item, status: nextDetail.status } : item)) ?? current,
     );
@@ -188,9 +188,9 @@ export function XMindCasesPage() {
         </div>
       ) : null}
 
-      {/* 审核编辑区只属于带 taskId 的二级页面，一级页始终保持为任务列表。 */}
-      {hasDeepLink && detail && detail.status === 'WAITING_REVIEW' ? (
-        <XMindReviewView task={detail} modules={modules} onTaskChange={handleTaskChange} />
+      {/* 新任务加载完成前不显示上一任务的审核按钮，也不沿用其模块选择。 */}
+      {hasDeepLink && detail?.id === deepTaskId && detail.status === 'WAITING_REVIEW' ? (
+        <XMindReviewView key={deepTaskId} task={detail} modules={modules} onTaskChange={handleTaskChange} />
       ) : null}
     </section>
   );

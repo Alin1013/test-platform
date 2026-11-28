@@ -963,6 +963,15 @@ export function createMockPlatformService({ delay = 120 }: MockServiceOptions = 
       return respond(task);
     },
 
+    async approveAllXMindTaskCases(taskId: number) {
+      // 与真实接口一致，只更新待审核任务的预览，不改变任务状态或入库。
+      const task = xmindTasks.find((item) => item.id === taskId);
+      if (!task) throw new Error('XMind 生成任务不存在');
+      if (task.status !== 'WAITING_REVIEW') throw new Error('XMind 任务尚未准备好审核');
+      task.cases = task.cases.map((item) => ({ ...item, reviewStatus: 'passed' }));
+      return respond(task);
+    },
+
     async deleteXMindTaskCase(taskId: number, caseId: string) {
       // 内存实现：仅待审核任务可删，按 tempId 剔除单条用例。
       const task = xmindTasks.find((item) => item.id === taskId);

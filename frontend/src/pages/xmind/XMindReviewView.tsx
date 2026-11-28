@@ -1,6 +1,6 @@
 /**
  * 用例审核视图：把待审核任务的所有生成用例放入同一个分页列表。
- * 支持逐条确认通过 / 取消确认 / 删除、跨页勾选，以及表头全选当前页后批量操作。
+ * 支持逐条审核、跨页勾选批量操作，以及不依赖勾选的一键通过。
  * 所有通过用例统一合并到一个目标模块，点击行可打开详情弹窗。
  */
 import {
@@ -46,6 +46,7 @@ export function XMindReviewView({ task, modules, onTaskChange }: XMindReviewView
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [modalCase, setModalCase] = useState<XMindGeneratedCase | null>(null);
   const [updatingCaseId, setUpdatingCaseId] = useState<string | null>(null);
+  const [approving, setApproving] = useState<'all' | 'selected' | null>(null);
   const [merging, setMerging] = useState(false);
   // 合并目标模块：整任务共用一个，所有通过的用例统一入库到该模块。
   const [targetModuleId, setTargetModuleId] = useState<string>('');
@@ -65,6 +66,9 @@ export function XMindReviewView({ task, modules, onTaskChange }: XMindReviewView
   // 删除后的用例不再参与审核；剩余用例必须全部通过，任务才具备一次性合并资格。
   const allCasesPassed = currentCases.length > 0 && passedCount === currentCases.length;
   const hasTargetModule = Boolean(targetModuleId);
+  // 审核接口返回整份任务详情，避免同一页面的并行修改相互覆盖。
+  const reviewBusy = approving !== null || updatingCaseId !== null || merging;
+  const canApproveAll = !reviewBusy && passedCount < currentCases.length;
 
   useEffect(() => {
     // 删除当前页最后一条用例后收敛到仍然存在的页，避免出现空白表格。
@@ -164,7 +168,8 @@ export function XMindReviewView({ task, modules, onTaskChange }: XMindReviewView
   };
 
   const batchConfirm = async () => {
-    if (!selectedKeys.length) return;
+    if (reviewBusy || !selectedKeys.length) return;
+    setApproving('selected');
     try {
       for (const key of selectedKeys) {
         const target = task.cases.find((item) => item.tempId === key);
@@ -177,6 +182,23 @@ export function XMindReviewView({ task, modules, onTaskChange }: XMindReviewView
       setSelectedKeys([]);
     } catch (reason: unknown) {
       message.error(reason instanceof Error ? reason.message : '批量确认失败');
+    } finally {
+      setApproving(null);
+    }
+  };
+
+  /** 通过当前任务的全部剩余用例，既不依赖分页/勾选，也不执行入库。 */
+  const approveAll = async () => {
+    if (!canApproveAll) return;
+    setApproving('all');
+    try {
+      const detail = await service.approveAllXMindTaskCases(task.id);
+      onTaskChange(detail);
+      message.success('当前任务的全部用例已通过');
+    } catch (reason: unknown) {
+      message.error(reason instanceof Error ? reason.message : '一键通过用例失败');
+    } finally {
+      setApproving(null);
     }
   };
 
@@ -258,7 +280,7 @@ export function XMindReviewView({ task, modules, onTaskChange }: XMindReviewView
             icon={<CheckCircleOutlined aria-hidden="true" />}
             aria-label={`确认通过 ${record.用例名称 ?? ''}`}
             title="确认通过"
-            disabled={record.reviewStatus === 'passed'}
+            disabled={reviewBusy || record.reviewStatus === 'passed'}
             loading={updatingCaseId === record.tempId}
             onClick={() => void confirmCase(record)}
           />
@@ -267,7 +289,7 @@ export function XMindReviewView({ task, modules, onTaskChange }: XMindReviewView
             icon={<CloseCircleOutlined aria-hidden="true" />}
             aria-label={`取消确认 ${record.用例名称 ?? ''}`}
             title="取消确认"
-            disabled={record.reviewStatus !== 'passed'}
+            disabled={reviewBusy || record.reviewStatus !== 'passed'}
             loading={updatingCaseId === record.tempId}
             onClick={() => void cancelConfirmCase(record)}
           />
@@ -277,6 +299,7 @@ export function XMindReviewView({ task, modules, onTaskChange }: XMindReviewView
             icon={<DeleteOutlined aria-hidden="true" />}
             aria-label={`删除 ${record.用例名称 ?? ''}`}
             title="删除"
+            disabled={reviewBusy}
             onClick={() => deleteCase(record)}
           />
         </Space>
@@ -307,7 +330,7 @@ export function XMindReviewView({ task, modules, onTaskChange }: XMindReviewView
             type="primary"
             icon={<MergeCellsOutlined aria-hidden="true" />}
             loading={merging}
-            disabled={!allCasesPassed || !hasTargetModule}
+            disabled={reviewBusy || !allCasesPassed || !hasTargetModule}
             title={!allCasesPassed ? '全部用例审核通过后才能合并' : undefined}
             onClick={merge}
           >
@@ -318,8 +341,19 @@ export function XMindReviewView({ task, modules, onTaskChange }: XMindReviewView
 
       <Space className="xmind-review__toolbar">
         <Button
+          type="primary"
           icon={<CheckCircleOutlined aria-hidden="true" />}
-          disabled={selectedKeys.length === 0}
+          disabled={!canApproveAll}
+          loading={approving === 'all'}
+          title="通过当前任务全部未通过的用例（包含其他分页），不会自动入库"
+          onClick={approveAll}
+        >
+          一键通过全部用例
+        </Button>
+        <Button
+          icon={<CheckCircleOutlined aria-hidden="true" />}
+          disabled={reviewBusy || selectedKeys.length === 0}
+          loading={approving === 'selected'}
           onClick={batchConfirm}
         >
           批量确认通过
@@ -327,7 +361,7 @@ export function XMindReviewView({ task, modules, onTaskChange }: XMindReviewView
         <Button
           danger
           icon={<DeleteOutlined aria-hidden="true" />}
-          disabled={selectedKeys.length === 0}
+          disabled={reviewBusy || selectedKeys.length === 0}
           onClick={batchDelete}
         >
           批量删除
@@ -352,6 +386,7 @@ export function XMindReviewView({ task, modules, onTaskChange }: XMindReviewView
             // 点击行打开详情弹窗；点击复选框或操作按钮时不触发。
             onRow={(record) => ({
               onClick: (event) => {
+                if (reviewBusy) return;
                 const target = event.target as HTMLElement;
                 if (target.closest('.ant-checkbox-wrapper') || target.closest('.ant-btn')) return;
                 setModalCase(record);

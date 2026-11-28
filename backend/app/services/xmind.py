@@ -10,7 +10,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import Text, cast, func, select, update
 from sqlalchemy.orm import Session, attributes, selectinload
 
 from ..models import Module, User, XMindRecord
@@ -645,6 +645,11 @@ def _require_review_task(session: Session, task_id: int) -> XMindRecord:
         .options(selectinload(XMindRecord.uploader))
         .where(XMindRecord.id == task_id)
     )
+    return _validate_review_task(record)
+
+
+def _validate_review_task(record: XMindRecord | None) -> XMindRecord:
+    """对单条与整任务审核执行同一套任务状态校验。"""
     if record is None:
         raise HTTPException(status_code=404, detail="XMind task not found")
     if record.status != "WAITING_REVIEW":
@@ -682,6 +687,39 @@ def update_xmind_task_case(
     # MutableList 不追踪内部字典变更，显式标记列已修改以强制 SQLAlchemy 重新序列化写库。
     attributes.flag_modified(record, "preview_cases_json")
     session.commit()
+    return _serialize_task_detail(record)
+
+
+def approve_all_xmind_task_cases(session: Session, task_id: int) -> dict:
+    """在 session 中通过 task_id 的全部预览，返回任务详情；不改用例内容或任务状态。"""
+    preview_text = cast(XMindRecord.preview_cases_json, Text)
+    row = session.execute(
+        select(XMindRecord, preview_text.label("preview_snapshot"))
+        .options(selectinload(XMindRecord.uploader))
+        .where(XMindRecord.id == task_id)
+    ).one_or_none()
+    task, original_preview = row if row is not None else (None, None)
+    record = _validate_review_task(task)
+    cases = record.preview_cases_json or []
+    if all(case.get("reviewStatus") == "passed" for case in cases):
+        return _serialize_task_detail(record)
+
+    approved = [{**case, "reviewStatus": "passed"} for case in cases]
+    # 预览以整列 JSON 存储；快照比较避免覆盖读取后已提交的编辑或删除。
+    result = session.execute(
+        update(XMindRecord)
+        .where(
+            XMindRecord.id == task_id,
+            XMindRecord.status == "WAITING_REVIEW",
+            preview_text == original_preview,
+        )
+        .values(preview_cases_json=approved)
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        raise HTTPException(status_code=409, detail="用例已发生变更，请刷新后重试")
+    session.commit()
+    session.expire(record, ["preview_cases_json"])
     return _serialize_task_detail(record)
 
 

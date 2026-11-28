@@ -970,6 +970,15 @@ export function createApiPlatformService({
       return mapXMindTaskDetail(response);
     },
 
+    async approveAllXMindTaskCases(taskId: number) {
+      // 由后端一次更新整个任务，不随列表分页逐条提交。
+      const response = await request<ApiXMindTaskDetail>(
+        `/xmind/tasks/${encodeURIComponent(taskId)}/cases/approve-all`,
+        { method: 'POST' },
+      );
+      return mapXMindTaskDetail(response);
+    },
+
     async deleteXMindTaskCase(taskId: number, caseId: string) {
       // DELETE 单条用例，后端返回刷新后的任务详情（cases 已剔除该条）。
       const response = await request<ApiXMindTaskDetail>(

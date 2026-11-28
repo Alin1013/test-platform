@@ -673,6 +673,8 @@ export interface PlatformService {
   cancelXMindTask(taskId: number): Promise<XMindTaskRecord>;
   /** 更新单条预览用例：审核状态、评价或可编辑字段。 */
   updateXMindTaskCase(taskId: number, caseId: string, input: XMindCaseUpdateInput): Promise<XMindTaskDetail>;
+  /** 确认当前任务的全部预览用例通过；合并入库仍需单独执行。 */
+  approveAllXMindTaskCases(taskId: number): Promise<XMindTaskDetail>;
   /** 删除单条预览用例。 */
   deleteXMindTaskCase(taskId: number, caseId: string): Promise<XMindTaskDetail>;
 }

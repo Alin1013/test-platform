@@ -162,6 +162,7 @@ export function XMindCaseDetailModal({
       title={`用例详情：${caseItem.用例名称}`}
       open
       width={860}
+      closable={!saving}
       footer={[
         <Button
           key="previous"
@@ -210,7 +211,10 @@ export function XMindCaseDetailModal({
           确认
         </Button>,
       ]}
-      onCancel={onClosed}
+      onCancel={() => {
+        // 保存结束前不回到列表，避免详情修改与整任务审核同时写入。
+        if (!saving) onClosed();
+      }}
     >
       <div className="xmind-case-detail">
         <div className="xmind-case-detail__status">
