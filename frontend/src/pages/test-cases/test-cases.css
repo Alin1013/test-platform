@@ -269,6 +269,7 @@ body.is-resizing-module-panel {
 
 .case-bulk-actions {
   display: flex;
+  flex-wrap: wrap;
   min-height: 38px;
   align-items: center;
   justify-content: space-between;
@@ -284,10 +285,16 @@ body.is-resizing-module-panel {
 }
 
 .case-bulk-actions__buttons {
-  /* 将批量命令作为一个整体贴近排列，避免 space-between 把按钮拉开。 */
+  /* 窄表格内让新增命令换行，避免批量工具栏撑宽页面。 */
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+
+.case-bulk-actions__selection {
+  display: flex;
+  align-items: center;
 }
 
 .case-row-actions {

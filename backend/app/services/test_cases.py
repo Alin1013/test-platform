@@ -3,11 +3,12 @@
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import InstrumentedAttribute, Session, selectinload
 
 from ..models import ApiCaseDetails, Module, TestCase, UiCaseDetails, User
-from ..schemas import TestCaseCreate, TestCaseUpdate, TestModuleCreate, TestModuleUpdate
+from ..schemas import BulkTestCaseUpdate, TestCaseCreate, TestCaseUpdate, TestModuleCreate, TestModuleUpdate
 
 
 def module_tree(session: Session, project_id: int, module_type: str | None = None) -> list[dict]:
@@ -441,6 +442,42 @@ def update_automation_case(
         label = "API" if expected_type == "api" else "UI automation"
         raise HTTPException(status_code=422, detail=f"Only {label} cases are accepted")
     return update_case(session, case_id, payload)
+
+
+def bulk_update_cases(session: Session, payload: BulkTestCaseUpdate) -> dict:
+    """校验所选用例和目标模块，一次提交白名单字段并返回处理条数。"""
+    # 用不可编辑的业务编号定位，避免 SQLite 复用已删除记录的数字主键。
+    case_codes = set(payload.case_codes)
+    selection = (TestCase.code.in_(case_codes), TestCase.type == payload.case_type)
+    selected = session.execute(
+        select(TestCase.id, Module.project_id).join(TestCase.module).where(*selection)
+    ).all()
+    if len(selected) != len(case_codes):
+        raise HTTPException(status_code=409, detail="部分用例已不存在或类型不匹配，请刷新后重新选择")
+
+    changes = payload.changes.model_dump(exclude_unset=True)
+    if "module_id" in changes:
+        target = session.get(Module, changes["module_id"])
+        if target is None or target.module_type != payload.case_type or any(
+            item.project_id != target.project_id for item in selected
+        ):
+            raise HTTPException(status_code=422, detail="请选择同项目、同用例类型下的目标模块")
+        # 提交时再次限制来源项目，避免预检后发生跨项目的并发移动。
+        selection += (
+            TestCase.module_id.in_(select(Module.id).where(Module.project_id == target.project_id)),
+        )
+
+    # 不使用单条覆盖式保存：仅更新选中列，保留创建人和各用例的自动化配置。
+    try:
+        result = session.execute(update(TestCase).where(*selection).values(**changes))
+    except IntegrityError as error:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="目录已发生变更，请刷新后重新选择") from error
+    if result.rowcount != len(case_codes):
+        session.rollback()
+        raise HTTPException(status_code=409, detail="部分用例已发生变更，请刷新后重新选择")
+    session.commit()
+    return {"updated_count": len(case_codes)}
 
 
 def update_case(session: Session, case_id: int, payload: TestCaseUpdate) -> dict:

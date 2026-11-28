@@ -1,5 +1,5 @@
 /**
- * 用例列表页：功能/接口/UI 三类用例的筛选、分页、批量设为正常/删除与导入（CSV/XLSX/Apifox）。
+ * 用例列表页：功能/接口/UI 三类用例的筛选、分页、跨页批量操作与导入（CSV/XLSX/Apifox）。
  */
 import {
   CheckOutlined,
@@ -13,14 +13,16 @@ import {
 import { App, Button, Empty, Skeleton, Table, Tabs, Tag, Tooltip } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, Key } from 'react';
+import type { CSSProperties } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { PageHeader } from '../../components/PageHeader';
 import { PersonAvatar } from '../../components/PersonAvatar';
 import { StatusBadge } from '../../components/StatusBadge';
 import { AppPagination } from '../../components/common';
 import { usePlatformService } from '../../services/PlatformServiceContext';
+import { MAX_BULK_TEST_CASE_COUNT } from '../../services/contracts';
 import type {
+  BulkTestCaseChanges,
   CreateTestCaseInput,
   Priority,
   TestCaseFilterOptions,
@@ -28,9 +30,9 @@ import type {
   TestCaseRecord,
   TestCaseStatus,
   TestCaseType,
-  UpdateTestCaseInput,
   PaginatedResult,
 } from '../../services/contracts';
+import { BulkCaseEditModal } from './components/BulkCaseEditModal';
 import { CaseDrawer } from './components/CaseDrawer';
 import { CaseListFilters } from './components/CaseListFilters';
 import type { CaseFilterKey } from './components/CaseListFilters';
@@ -84,27 +86,6 @@ function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
     reader.onerror = () => reject(new Error('无法读取导入文件'));
     reader.readAsArrayBuffer(file);
   });
-}
-
-function toStatusUpdateInput(testCase: TestCaseRecord, status: TestCaseStatus): UpdateTestCaseInput {
-  // 更新接口要求携带完整用例字段；批量状态操作只替换 status，避免覆盖其它内容。
-  return {
-    moduleId: testCase.moduleId,
-    name: testCase.name,
-    priority: testCase.priority,
-    status,
-    requirementId: testCase.requirementId,
-    precondition: testCase.precondition,
-    steps: testCase.steps,
-    expectedResult: testCase.expectedResult,
-    iteration: testCase.iteration,
-    isSmoke: testCase.isSmoke,
-    endpoint: testCase.endpoint,
-    method: testCase.method,
-    expectedStatus: testCase.expectedStatus,
-    apiDetails: testCase.apiDetails,
-    uiDetails: testCase.uiDetails,
-  };
 }
 
 async function hasMissingFunctionalModule(file: File): Promise<boolean> {
@@ -164,14 +145,15 @@ export function TestCasesPage() {
   const [pageSize, setPageSize] = useState(10);
   const [drawerOpen, setDrawerOpen] = useState(searchParams.get('create') === '1');
   const [editingCase, setEditingCase] = useState<TestCaseRecord | null>(null);
-  const [selectedStorageIds, setSelectedStorageIds] = useState<Key[]>([]);
+  const [selectedCaseCodes, setSelectedCaseCodes] = useState<string[]>([]);
   const [modulePanelWidth, setModulePanelWidth] = useState(248);
   const [moduleRefreshToken, setModuleRefreshToken] = useState(0);
   const [caseRefreshToken, setCaseRefreshToken] = useState(0);
   const [isModulePanelCollapsed, setIsModulePanelCollapsed] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
-  const [isBulkUpdating, setIsBulkUpdating] = useState(false);
+  const [bulkAction, setBulkAction] = useState<'fields' | 'status' | null>(null);
+  const [bulkEditOpen, setBulkEditOpen] = useState(false);
   const importInputRef = useRef<HTMLInputElement>(null);
   const functionalImportInputRef = useRef<HTMLInputElement>(null);
   const query = useMemo<TestCaseQuery>(
@@ -230,9 +212,10 @@ export function TestCasesPage() {
   }, [caseRefreshToken, service, type]);
 
   useEffect(() => {
-    // 筛选条件变化时回到第一页并清空选中项。
+    // 翻页与调整每页条数保留选择；筛选范围变化时避免写入旧范围的用例。
     setPage(1);
-    setSelectedStorageIds([]);
+    setSelectedCaseCodes([]);
+    setBulkEditOpen(false);
   }, [query]);
 
   const totalPages = rows ? Math.max(1, Math.ceil(rows.total / pageSize)) : 1;
@@ -244,6 +227,7 @@ export function TestCasesPage() {
   }, [rows, totalPages]);
 
   const visibleRows = rows?.items ?? [];
+  const selectedOnPage = visibleRows.filter((testCase) => selectedCaseCodes.includes(testCase.id));
 
   const refreshFilterOptions = async () => {
     setFilterOptions(await service.getTestCaseFilterOptions(type));
@@ -264,17 +248,16 @@ export function TestCasesPage() {
   /** 删除子树后清理失效的选择并刷新目录和用例，即使当前目录筛选未变化。 */
   const handleModuleDeleted = (moduleIds: ReadonlySet<string>) => {
     setSelectedModule((current) => moduleIds.has(current) ? 'all' : current);
-    setSelectedStorageIds([]);
+    setSelectedCaseCodes([]);
     setModuleRefreshToken((current) => current + 1);
     setCaseRefreshToken((current) => current + 1);
   };
 
-  const deleteCases = (cases: TestCaseRecord[]) => {
-    // 删除前弹确认；批量删除部分失败时保留失败项选中，便于重试。
-    if (!cases.length) return;
-    const isBulk = cases.length > 1;
+  const deleteCases = (cases: TestCaseRecord[], isBulk = false) => {
+    // 删除仍只处理本页；清掉成功项的选择，不影响其他页的编辑选择。
+    if (!cases.length || bulkAction) return;
     modal.confirm({
-      title: isBulk ? `删除已选的 ${cases.length} 条用例？` : `删除用例 ${cases[0].id}？`,
+      title: isBulk ? `删除本页已选的 ${cases.length} 条用例？` : `删除用例 ${cases[0].id}？`,
       content: '删除后无法恢复，请确认是否继续。',
       okText: '删除',
       cancelText: '取消',
@@ -285,31 +268,21 @@ export function TestCasesPage() {
           const results = await Promise.allSettled(
             cases.map((testCase) => service.deleteTestCase(testCase.storageId)),
           );
-          const nextRows = await refreshRowsAndFilterOptions();
-          const failedStorageIds = cases
-            .filter((_, index) => results[index].status === 'rejected')
-            .map((testCase) => testCase.storageId)
-            .filter((storageId) =>
-              nextRows.some((testCase) => testCase.storageId === storageId),
-            );
-          setSelectedStorageIds((currentIds) =>
-            isBulk
-              ? failedStorageIds
-              : currentIds.filter((storageId) =>
-                  nextRows.some((testCase) => testCase.storageId === storageId),
-                ),
+          const deleted = new Set(
+            cases.filter((_, index) => results[index].status === 'fulfilled').map((testCase) => testCase.id),
           );
-
-          if (failedStorageIds.length) {
-            const deletedCount = cases.length - failedStorageIds.length;
+          setSelectedCaseCodes((currentCodes) => currentCodes.filter((code) => !deleted.has(code)));
+          setCaseRefreshToken((token) => token + 1);
+          const failedCount = cases.length - deleted.size;
+          if (failedCount) {
             void message.error(
-              deletedCount
-                ? `已删除 ${deletedCount} 条，${failedStorageIds.length} 条删除失败`
+              deleted.size
+                ? `已删除 ${deleted.size} 条，${failedCount} 条删除失败`
                 : '删除失败，请重试',
             );
             return;
           }
-          void message.success(isBulk ? `已删除 ${cases.length} 条用例` : '用例已删除');
+          void message.success(isBulk ? `已删除 ${deleted.size} 条用例` : '用例已删除');
         } catch (error) {
           void message.error(error instanceof Error ? error.message : '删除用例失败');
           throw error;
@@ -318,37 +291,29 @@ export function TestCasesPage() {
     });
   };
 
-  const markCasesPassed = async (cases: TestCaseRecord[]) => {
-    // 并行更新选中用例；失败项继续保留选中，方便用户直接重试。
-    if (!cases.length || isBulkUpdating) return;
-    setIsBulkUpdating(true);
+  /** 使用同一个部分更新接口提交字段或状态，不读取其他分页的用例快照。 */
+  const updateSelectedCases = async (changes: BulkTestCaseChanges, action: 'fields' | 'status') => {
+    const caseCodes = selectedCaseCodes;
+    if (!caseCodes.length || bulkAction) return;
+    if (caseCodes.length > MAX_BULK_TEST_CASE_COUNT) {
+      void message.warning(`每次最多修改 ${MAX_BULK_TEST_CASE_COUNT} 条用例，请减少选择后重试`);
+      return;
+    }
+    setBulkAction(action);
     try {
-      const results = await Promise.allSettled(
-        cases.map((testCase) =>
-          service.updateTestCase(testCase.storageId, toStatusUpdateInput(testCase, '正常')),
-        ),
-      );
-      const nextRows = await refreshRowsAndFilterOptions();
-      const failedStorageIds = cases
-        .filter((_, index) => results[index].status === 'rejected')
-        .map((testCase) => testCase.storageId)
-        .filter((storageId) => nextRows.some((testCase) => testCase.storageId === storageId));
-      setSelectedStorageIds(failedStorageIds);
-
-      if (failedStorageIds.length) {
-        const passedCount = cases.length - failedStorageIds.length;
-        void message.error(
-          passedCount
-            ? `已更新 ${passedCount} 条，${failedStorageIds.length} 条更新失败`
-            : '批量更新失败，请重试',
-        );
-        return;
-      }
-      void message.success(`已将 ${cases.length} 条用例标记为正常`);
+      const count = await service.bulkUpdateTestCases({ caseCodes, caseType: type, changes });
+      const updatedCodes = new Set(caseCodes);
+      setSelectedCaseCodes((currentCodes) => currentCodes.filter((code) => !updatedCodes.has(code)));
+      // 由列表 effect 刷新当前查询，避免提交期间翻页后把旧页面写回。
+      setCaseRefreshToken((token) => token + 1);
+      if (action === 'fields') setBulkEditOpen(false);
+      void message.success(action === 'fields'
+        ? `已修改 ${count} 条用例`
+        : `已将 ${count} 条用例标记为正常`);
     } catch (error) {
       void message.error(error instanceof Error ? error.message : '批量更新失败');
     } finally {
-      setIsBulkUpdating(false);
+      setBulkAction(null);
     }
   };
 
@@ -550,19 +515,12 @@ export function TestCasesPage() {
   };
 
   const updateCase = async ({ type: _type, ...input }: CreateTestCaseInput) => {
-    // 更新成功后刷新列表与筛选选项，并清理已删除项的选中状态。
+    // 单条编辑不会删除用例，因此不能用本页数据裁剪跨页选择。
     if (!editingCase) throw new Error('没有正在编辑的用例');
     const updated = await service.updateTestCase(editingCase.storageId, input);
-    const nextRows = await refreshRowsAndFilterOptions();
-    setSelectedStorageIds((currentIds) =>
-      currentIds.filter((storageId) =>
-        nextRows.some((testCase) => testCase.storageId === storageId),
-      ),
-    );
+    await refreshRowsAndFilterOptions();
     return updated;
   };
-
-  const selectedCases = rows?.items.filter((row) => selectedStorageIds.includes(row.storageId)) ?? [];
 
   const listLabel = `${typeLabels[type]}列表`;
 
@@ -703,18 +661,36 @@ export function TestCasesPage() {
             />
           </div>
 
-          {selectedStorageIds.length ? (
+          {selectedCaseCodes.length ? (
             <div className="case-bulk-actions" role="toolbar" aria-label="批量操作">
-              <span>已选择 {selectedStorageIds.length} 项</span>
+              <div className="case-bulk-actions__selection">
+                <span>已选择 {selectedCaseCodes.length} 项</span>
+                <Button
+                  type="link"
+                  size="small"
+                  disabled={bulkAction !== null}
+                  onClick={() => setSelectedCaseCodes([])}
+                >
+                  清除选择
+                </Button>
+              </div>
               <div className="case-bulk-actions__buttons">
                 <Button
                   type="primary"
                   size="small"
+                  icon={<EditOutlined />}
+                  disabled={bulkAction !== null}
+                  onClick={() => setBulkEditOpen(true)}
+                >
+                  批量修改字段
+                </Button>
+                <Button
+                  size="small"
                   icon={<CheckOutlined />}
-                  loading={isBulkUpdating}
-                  disabled={isBulkUpdating}
-                  aria-label={`将已选 ${selectedStorageIds.length} 项设为正常`}
-                  onClick={() => void markCasesPassed(selectedCases)}
+                  loading={bulkAction === 'status'}
+                  disabled={bulkAction !== null}
+                  aria-label={`将已选 ${selectedCaseCodes.length} 项设为正常`}
+                  onClick={() => void updateSelectedCases({ status: '正常' }, 'status')}
                 >
                   批量设为正常
                 </Button>
@@ -722,9 +698,10 @@ export function TestCasesPage() {
                   danger
                   size="small"
                   icon={<DeleteOutlined />}
-                  disabled={isBulkUpdating}
-                  aria-label={`删除已选 ${selectedStorageIds.length} 项`}
-                  onClick={() => deleteCases(selectedCases)}
+                  disabled={bulkAction !== null || !selectedOnPage.length}
+                  title="批量删除只处理本页已选用例"
+                  aria-label={`删除本页已选 ${selectedOnPage.length} 项`}
+                  onClick={() => deleteCases(selectedOnPage, true)}
                 >
                   批量删除
                 </Button>
@@ -740,16 +717,22 @@ export function TestCasesPage() {
             {rows ? (
               rows.items.length ? (
                 <Table
-                  rowKey="storageId"
+                  rowKey="id"
                   columns={columns}
                   dataSource={visibleRows}
                   size="small"
                   pagination={false}
                   rowSelection={{
-                    selectedRowKeys: selectedStorageIds,
+                    selectedRowKeys: selectedCaseCodes,
+                    preserveSelectedRowKeys: true,
                     columnWidth: 48,
-                    onChange: setSelectedStorageIds,
-                    getCheckboxProps: (record) => ({ 'aria-label': `选择 ${record.id}` }),
+                    onChange: (keys) => setSelectedCaseCodes(
+                      keys.filter((key): key is string => typeof key === 'string'),
+                    ),
+                    getCheckboxProps: (record) => ({
+                      'aria-label': `选择 ${record.id}`,
+                      disabled: bulkAction !== null,
+                    }),
                   }}
                   scroll={{ x: type === 'functional' ? 1660 : type === 'api' ? 1060 : 780 }}
                 />
@@ -774,6 +757,16 @@ export function TestCasesPage() {
         </div>
       </div>
 
+      {bulkEditOpen ? (
+        <BulkCaseEditModal
+          caseType={type}
+          count={selectedCaseCodes.length}
+          limit={MAX_BULK_TEST_CASE_COUNT}
+          saving={bulkAction === 'fields'}
+          onClose={() => setBulkEditOpen(false)}
+          onSubmit={(changes) => updateSelectedCases(changes, 'fields')}
+        />
+      ) : null}
       <CaseDrawer
         type={type}
         open={drawerOpen}

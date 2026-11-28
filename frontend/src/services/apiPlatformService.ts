@@ -589,6 +589,29 @@ export function createApiPlatformService({
       return mapCase(updated);
     },
 
+    async bulkUpdateTestCases({ caseCodes, caseType, changes }) {
+      // undefined 不会写入 JSON；空文本与 false 则明确提交给后端。
+      const result = await request<{ updated_count: number }>('/test-cases/bulk', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          case_codes: caseCodes,
+          case_type: caseType,
+          changes: {
+            module_id: changes.moduleId,
+            priority: changes.priority,
+            status: changes.status,
+            requirement_id: changes.requirementId,
+            precondition: changes.precondition,
+            test_steps: changes.steps,
+            expected_result: changes.expectedResult,
+            iteration: changes.iteration,
+            is_smoke: changes.isSmoke,
+          },
+        }),
+      });
+      return result.updated_count;
+    },
+
     async deleteTestCase(storageId: number) {
       await request(`/test-cases/${storageId}`, { method: 'DELETE' });
     },

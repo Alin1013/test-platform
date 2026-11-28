@@ -324,6 +324,55 @@ class TestCaseUpdate(BaseModel):
     ui_details: UiDetailsCreate | None = None
 
 
+class BulkTestCaseChanges(BaseModel):
+    """批量修改的公共字段白名单；空字符串表示清空，省略字段保持原值。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    module_id: str | None = Field(default=None, min_length=1, max_length=64)
+    priority: Priority | None = None
+    status: CaseStatus | None = None
+    requirement_id: str | None = Field(default=None, max_length=128)
+    precondition: str | None = Field(default=None, max_length=10000)
+    test_steps: str | None = Field(default=None, max_length=10000)
+    expected_result: str | None = Field(default=None, max_length=10000)
+    iteration: str | None = Field(default=None, max_length=128)
+    is_smoke: bool | None = None
+
+    @model_validator(mode="after")
+    def require_changes(self) -> "BulkTestCaseChanges":
+        """拒绝空修改和显式 null，避免将空值误写进不可为空的字段。"""
+        if not self.model_fields_set or any(
+            getattr(self, field) is None for field in self.model_fields_set
+        ):
+            raise ValueError("请提供至少一个有效的修改字段，清空文本请使用空字符串")
+        return self
+
+
+class BulkTestCaseUpdate(BaseModel):
+    """按当前用例类型和跨页选择的稳定 ID 批量提交同一组修改。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    case_codes: list[Annotated[str, Field(min_length=1, max_length=32)]] = Field(min_length=1, max_length=500)
+    case_type: CaseType
+    changes: BulkTestCaseChanges
+
+    @model_validator(mode="after")
+    def validate_case_fields(self) -> "BulkTestCaseUpdate":
+        """功能步骤与预期不能为空，也不能替代自动化执行的专用配置。"""
+        if self.case_type != "functional" and self.changes.model_fields_set.intersection(
+            {"precondition", "test_steps", "expected_result"}
+        ):
+            raise ValueError("前置条件、用例步骤和预期结果只支持功能用例")
+        if any(
+            value is not None and not value.strip()
+            for value in (self.changes.test_steps, self.changes.expected_result)
+        ):
+            raise ValueError("用例步骤和预期结果不能为空")
+        return self
+
+
 class UiExecutionCreate(BaseModel):
     """UI 执行创建：项目、套件、环境、浏览器与并发数。"""
 

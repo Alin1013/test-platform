@@ -1,5 +1,5 @@
 /**
- * 前端与后端共享的领域类型契约（纯类型，无运行时代码）。
+ * 前端服务的领域类型与批量约束。
  */
 
 // ===== 基础枚举 =====
@@ -167,6 +167,22 @@ export interface CreateTestCaseInput {
 }
 
 export type UpdateTestCaseInput = Omit<CreateTestCaseInput, 'type'>;
+
+/** 批量编辑只提交已选的公共字段，保留每条用例的创建人及自动化配置。 */
+export type BulkTestCaseChanges = Partial<Pick<UpdateTestCaseInput,
+  'moduleId' | 'priority' | 'status' | 'requirementId' | 'precondition' |
+  'steps' | 'expectedResult' | 'iteration' | 'isSmoke'
+>>;
+
+/** 与后端同时约束批量请求规模，供真实界面与 Mock 适配器共用。 */
+export const MAX_BULK_TEST_CASE_COUNT = 500;
+
+/** 选中项以用例编号传输，与当前列表分页及数字主键复用无关。 */
+export interface BulkTestCaseUpdateInput {
+  caseCodes: string[];
+  caseType: TestCaseType;
+  changes: BulkTestCaseChanges;
+}
 
 export interface TestCaseImportResult {
   importedCount: number;
@@ -618,6 +634,8 @@ export interface PlatformService {
   listTestCasesPage(query?: TestCaseQuery, page?: number, pageSize?: number): Promise<PaginatedResult<TestCaseRecord>>;
   createTestCase(input: CreateTestCaseInput): Promise<TestCaseRecord>;
   updateTestCase(storageId: number, input: UpdateTestCaseInput): Promise<TestCaseRecord>;
+  /** 一次修改所有选中用例；返回实际处理的用例数。 */
+  bulkUpdateTestCases(input: BulkTestCaseUpdateInput): Promise<number>;
   deleteTestCase(storageId: number): Promise<void>;
   importTestCases(file: File, moduleId?: string): Promise<TestCaseImportResult>;
   /** 按当前筛选条件导出测试用例，功能用例使用标准导入模板表头。 */

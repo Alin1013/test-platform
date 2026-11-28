@@ -8,6 +8,7 @@ import {
   initialTestModules,
   initialUsers,
 } from '../mocks/fixtures';
+import { MAX_BULK_TEST_CASE_COUNT } from './contracts';
 import type {
   AnomalyAnalysisInput,
   AnomalyAnalysisResult,
@@ -443,6 +444,34 @@ export function createMockPlatformService({ delay = 120 }: MockServiceOptions = 
       };
       testCases = testCases.map((testCase) => (testCase.storageId === storageId ? updated : testCase));
       return respond(addModuleName(updated, modules));
+    },
+
+    async bulkUpdateTestCases({ caseCodes, caseType, changes }) {
+      const codes = new Set(caseCodes);
+      const selected = testCases.filter((item) => codes.has(item.id) && item.type === caseType);
+      const updates = Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined));
+      if (!codes.size || caseCodes.length > MAX_BULK_TEST_CASE_COUNT || !Object.keys(updates).length) {
+        throw new Error(`请选择 1 至 ${MAX_BULK_TEST_CASE_COUNT} 条用例并填写要修改的字段`);
+      }
+      if (selected.length !== codes.size) throw new Error('部分用例已不存在或类型不匹配');
+      const functionalFields = [changes.precondition, changes.steps, changes.expectedResult];
+      if (caseType !== 'functional' && functionalFields.some((value) => value !== undefined)) {
+        throw new Error('前置条件、用例步骤和预期结果只支持功能用例');
+      }
+      if ([changes.steps, changes.expectedResult].some((value) => value !== undefined && !value.trim())) {
+        throw new Error('用例步骤和预期结果不能为空');
+      }
+      if (changes.moduleId !== undefined) {
+        const target = findModuleById(modules, changes.moduleId);
+        if (!target || target.moduleType !== caseType || selected.some(
+          (item) => findModuleById(modules, item.moduleId)?.projectId !== target.projectId,
+        )) throw new Error('请选择同项目、同用例类型下的目标模块');
+      }
+      // 确认整批可更新后一次替换内存数据，未选字段不参与合并。
+      testCases = testCases.map((item) => codes.has(item.id)
+        ? { ...item, ...updates, updatedAt: '刚刚' }
+        : item);
+      return respond(codes.size);
     },
 
     async deleteTestCase(storageId: number) {

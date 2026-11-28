@@ -6,6 +6,7 @@ from fastapi import (
     APIRouter,
     Depends,
     File,
+    HTTPException,
     Query,
     Request,
     Response,
@@ -18,6 +19,7 @@ from sqlalchemy.orm import Session
 from ..case_file_schemas import TestCaseExportRequest
 from ..dependencies import get_current_user, get_session
 from ..schemas import (
+    BulkTestCaseUpdate,
     CaseStatus,
     CaseType,
     Priority,
@@ -220,6 +222,18 @@ async def import_test_cases(
         module_id=module_id,
         author_id=current_user.id,
     )
+
+
+@router.patch("/test-cases/bulk")
+def bulk_update_test_cases(
+    payload: BulkTestCaseUpdate,
+    session: Annotated[Session, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> dict:
+    """提交跨页选中的用例编号与公共字段变更，返回处理条数。"""
+    if not current_user.role.permissions.get("caseEdit"):
+        raise HTTPException(status_code=403, detail="当前角色没有编辑用例的权限")
+    return test_cases.bulk_update_cases(session, payload)
 
 
 @router.put("/test-cases/{case_id}")
