@@ -29,7 +29,7 @@ import {
   Upload,
 } from 'antd';
 import type { UploadFile } from 'antd';
-import type { TextAreaRef } from 'antd/es/input/TextArea';
+import type { TextAreaProps, TextAreaRef } from 'antd/es/input/TextArea';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ClipboardEvent } from 'react';
 import { useLocation } from 'react-router-dom';
@@ -49,7 +49,14 @@ const PASTED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'im
 const IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif';
 const FILE_ACCEPT = `${IMAGE_ACCEPT},.txt,.log,.json,.xml,.yaml,.yml,.zip`;
 
+/** 给输入内容预留底部空间，让内置字数统计贴在框内而不是盖住文本。 */
+const countedInputStyles: TextAreaProps['styles'] = {
+  textarea: { paddingBottom: 26 },
+  count: { bottom: 4, insetInlineEnd: 14, fontSize: 12, fontWeight: 400 },
+};
+
 type InputMode = 'TEXT' | 'SCREENSHOT' | 'FILE';
+type ResultView = { result: AnomalyAnalysisResult; source: 'new' | 'history' };
 
 interface ExceptionAnalysisNavigationState {
   sourceType?: 'EXECUTION';
@@ -140,21 +147,39 @@ function ContextSummary({ context }: { context?: AnomalyContext }) {
 
 function ResultPanel({
   result,
+  fromHistory,
+  onClose,
   onCopy,
   onReset,
   onContinue,
   onFeedback,
 }: {
   result: AnomalyAnalysisResult;
+  fromHistory: boolean;
+  onClose: () => void;
   onCopy: () => void;
   onReset: () => void;
   onContinue: () => void;
   onFeedback: (helpful: boolean) => void;
 }) {
-  /** 结构化展示模型结果，避免用户需要从大段 Markdown 中提取排查结论。 */
+  /** 结构化展示模型结果；fromHistory 为真时将焦点移到展开的详情。 */
   const hasHighRisk = result.risk === 'HIGH';
+  const panelRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    // 历史列表收起后把阅读起点和键盘焦点带到新展示的详情。
+    if (!fromHistory || !panelRef.current) return;
+    panelRef.current.focus({ preventScroll: true });
+    panelRef.current.scrollIntoView({ block: 'start' });
+  }, [fromHistory, result.analysisId]);
+
   return (
-    <section className="anomaly-result" aria-labelledby="anomaly-result-title">
+    <section
+      ref={panelRef}
+      className="anomaly-result"
+      aria-labelledby="anomaly-result-title"
+      tabIndex={-1}
+    >
       <div className="anomaly-result__header">
         <div>
           <Text type="secondary">分析结果 · {sourceLabels[result.sourceType]}</Text>
@@ -164,6 +189,7 @@ function ResultPanel({
           <Tag color={severityColors[result.severity]}>严重程度：{severityLabels[result.severity]}</Tag>
           <Tag>{result.category}</Tag>
           {hasHighRisk ? <Tag color="error" icon={<WarningOutlined />}>高风险建议</Tag> : null}
+          <Button size="small" icon={<CloseOutlined />} onClick={onClose}>关闭详情</Button>
         </Space>
       </div>
 
@@ -254,10 +280,15 @@ export function ExceptionAnalysisPage() {
   const [fileList, setFileList] = useState<UploadFile[]>([]);
   const [pastedImage, setPastedImage] = useState<File>();
   const [pastedImagePreview, setPastedImagePreview] = useState<string>();
-  const [result, setResult] = useState<AnomalyAnalysisResult>();
+  const [resultView, setResultView] = useState<ResultView>();
   const [history, setHistory] = useState<AnomalyAnalysisResult[]>([]);
   const [loading, setLoading] = useState(false);
   const descriptionRef = useRef<TextAreaRef>(null);
+  const historyRef = useRef<HTMLElement>(null);
+  const historyButtonRef = useRef<HTMLElement | null>(null);
+  const resultViewRevision = useRef(0);
+  const result = resultView?.result;
+  const isHistoryResult = resultView?.source === 'history';
 
   useEffect(() => {
     // 进入页面立即读取历史，失败时保留输入能力并仅提示一次。
@@ -270,7 +301,8 @@ export function ExceptionAnalysisPage() {
       setMode('TEXT');
       setContent(navigationState.content ?? '');
       setContext(navigationState.context);
-      setResult(undefined);
+      resultViewRevision.current += 1;
+      setResultView(undefined);
     }
   }, [navigationState]);
 
@@ -312,7 +344,8 @@ export function ExceptionAnalysisPage() {
 
   const resetInput = () => {
     // 清空证据但保留执行上下文，方便用户在同一失败记录上重新补充分析。
-    setResult(undefined);
+    resultViewRevision.current += 1;
+    setResultView(undefined);
     setContent('');
     setDescription('');
     setFileList([]);
@@ -321,6 +354,7 @@ export function ExceptionAnalysisPage() {
 
   const analyze = async () => {
     if (!canAnalyze || loading) return;
+    const submittedRevision = resultViewRevision.current;
     setLoading(true);
     try {
       // 图片粘贴时沿用上传接口，并把文本框内容压缩到补充说明上限内一起提交。
@@ -342,7 +376,10 @@ export function ExceptionAnalysisPage() {
             context,
             additionalDescription: [description.trim(), pastedText].filter(Boolean).join('\n\n'),
           });
-      setResult(next);
+      // 后到的结果仍加入历史，但不覆盖提交后打开的详情或重新打开已关闭的视图。
+      if (resultViewRevision.current === submittedRevision) {
+        setResultView({ result: next, source: 'new' });
+      }
       setHistory((current) => [next, ...current.filter((item) => item.analysisId !== next.analysisId)]);
       message.success('异常分析已完成');
     } catch (error) {
@@ -363,11 +400,25 @@ export function ExceptionAnalysisPage() {
     descriptionRef.current?.focus();
   };
 
+  /** 关闭只退出详情；来源为历史时把焦点送回恢复的列表。 */
+  const closeResult = () => {
+    resultViewRevision.current += 1;
+    setResultView(undefined);
+    const trigger = historyButtonRef.current;
+    window.requestAnimationFrame(() => {
+      if (isHistoryResult) (trigger?.isConnected ? trigger : historyRef.current)?.focus();
+      else descriptionRef.current?.focus();
+    });
+  };
+
   const feedback = async (helpful: boolean) => {
     if (!result) return;
     try {
       const updated = await service.feedbackAnomaly(result.analysisId, helpful);
-      setResult(updated);
+      // 反馈可能晚于关闭或切换操作，不能用旧请求把详情重新打开。
+      setResultView((current) => current?.result.analysisId === updated.analysisId
+        ? { ...current, result: updated }
+        : current);
       setHistory((current) => current.map((item) => item.analysisId === updated.analysisId ? updated : item));
       message.success('感谢反馈');
     } catch (error) {
@@ -413,6 +464,7 @@ export function ExceptionAnalysisPage() {
               placeholder="请粘贴日志、报错信息、接口请求或响应内容"
               autoSize={{ minRows: 9, maxRows: 18 }}
               showCount
+              styles={countedInputStyles}
               maxLength={MAX_TEXT_LENGTH}
               onPaste={handleTextPaste}
             />
@@ -465,6 +517,7 @@ export function ExceptionAnalysisPage() {
             autoSize={{ minRows: 2, maxRows: 5 }}
             maxLength={4_000}
             showCount
+            styles={countedInputStyles}
           />
         </label>
         <div className="anomaly-input-footer">
@@ -479,14 +532,22 @@ export function ExceptionAnalysisPage() {
       {result ? (
         <ResultPanel
           result={result}
+          fromHistory={isHistoryResult}
+          onClose={closeResult}
           onCopy={() => void copyResult()}
-          onReset={() => { setResult(undefined); setMode('TEXT'); }}
+          onReset={() => { closeResult(); setMode('TEXT'); }}
           onContinue={continueAnalysis}
           onFeedback={(helpful) => void feedback(helpful)}
         />
       ) : null}
 
-      <section className="anomaly-history" aria-labelledby="anomaly-history-title">
+      <section
+        ref={historyRef}
+        className="anomaly-history"
+        aria-labelledby="anomaly-history-title"
+        hidden={isHistoryResult}
+        tabIndex={-1}
+      >
         <div className="anomaly-section-heading">
           <div>
             <Title level={2} id="anomaly-history-title">分析历史</Title>
@@ -505,7 +566,16 @@ export function ExceptionAnalysisPage() {
                   </div>
                   <Text type="secondary">{sourceLabels[item.sourceType]} · {new Date(item.createdAt).toLocaleString('zh-CN')}</Text>
                 </div>
-                <Button type="link" onClick={() => setResult(item)}>查看结果</Button>
+                <Button
+                  type="link"
+                  onClick={(event) => {
+                    historyButtonRef.current = event.currentTarget;
+                    resultViewRevision.current += 1;
+                    setResultView({ result: item, source: 'history' });
+                  }}
+                >
+                  查看结果
+                </Button>
               </div>
             ))}
           </div>
