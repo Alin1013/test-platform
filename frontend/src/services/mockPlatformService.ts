@@ -336,11 +336,25 @@ export function createMockPlatformService({ delay = 120 }: MockServiceOptions = 
       return respond(updated);
     },
 
-    async deleteTestModule(moduleId: string) {
+    async deleteTestModule(moduleId, options) {
       const existing = findModuleById(modules, moduleId);
       if (!existing) throw new Error('模块不存在');
       const moduleIds = new Set(flattenModuleIds(existing));
-      if (testCases.some((testCase) => moduleIds.has(testCase.moduleId))) {
+      if (options?.deleteCases) {
+        const deletedCaseIds = new Set(
+          testCases.filter((testCase) => moduleIds.has(testCase.moduleId)).map((testCase) => testCase.storageId),
+        );
+        testCases = testCases
+          .filter((testCase) => !deletedCaseIds.has(testCase.storageId))
+          .map((testCase) => {
+            const { uiDetails } = testCase;
+            if (uiDetails?.dependencyCaseId === undefined || !deletedCaseIds.has(uiDetails.dependencyCaseId)) {
+              return testCase;
+            }
+            // 与数据库外键行为一致，保留其他目录的用例并清除指向已删用例的依赖。
+            return { ...testCase, uiDetails: { ...uiDetails, dependencyCaseId: undefined } };
+          });
+      } else if (testCases.some((testCase) => moduleIds.has(testCase.moduleId))) {
         throw new Error('包含测试用例的模块不能删除');
       }
       modules = removeModule(modules, moduleId);

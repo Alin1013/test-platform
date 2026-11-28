@@ -611,7 +611,8 @@ export interface PlatformService {
   listTestModules(projectId?: number, moduleType?: TestCaseType): Promise<TestModule[]>;
   createTestModule(input: CreateTestModuleInput): Promise<TestModule>;
   updateTestModule(moduleId: string, input: UpdateTestModuleInput): Promise<TestModule>;
-  deleteTestModule(moduleId: string): Promise<void>;
+  /** 确认删除目录内的用例后，由调用方显式开启级联删除。 */
+  deleteTestModule(moduleId: string, options?: { deleteCases?: boolean }): Promise<void>;
   getTestCaseFilterOptions(type?: TestCaseType): Promise<TestCaseFilterOptions>;
   listTestCases(query?: TestCaseQuery): Promise<TestCaseRecord[]>;
   listTestCasesPage(query?: TestCaseQuery, page?: number, pageSize?: number): Promise<PaginatedResult<TestCaseRecord>>;

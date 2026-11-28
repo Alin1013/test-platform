@@ -29,6 +29,7 @@ interface ModuleTreePanelProps {
   caseType: TestCaseType;
   refreshToken?: number;
   onSelect: (moduleId: string) => void;
+  onDeleted: (moduleIds: ReadonlySet<string>) => void;
   onWidthChange: (width: number) => void;
   onCollapse: () => void;
 }
@@ -91,13 +92,18 @@ function removeNode(nodes: ModuleNode[], nodeId: string): ModuleNode[] {
 }
 
 function findNode(nodes: ModuleNode[], nodeId: string): ModuleNode | undefined {
-  // 深度优先查找节点，用于判断删除范围是否包含当前选中项。
+  // 移动和删除按 ID 找回当前子树，覆盖折叠的子目录。
   for (const node of nodes) {
     if (node.id === nodeId) return node;
     const child = findNode(node.children ?? [], nodeId);
     if (child) return child;
   }
   return undefined;
+}
+
+/** 收集删除范围，供目录展开状态与用例筛选共用。 */
+function collectModuleIds(node: ModuleNode): string[] {
+  return [node.id, ...(node.children ?? []).flatMap(collectModuleIds)];
 }
 
 /** 展平可移动到的层级路径，并保留展开目标位置所需的祖先 ID。 */
@@ -123,6 +129,7 @@ export function ModuleTreePanel({
   caseType,
   refreshToken = 0,
   onSelect,
+  onDeleted,
   onWidthChange,
   onCollapse,
 }: ModuleTreePanelProps) {
@@ -154,9 +161,13 @@ export function ModuleTreePanel({
 
   useEffect(() => {
     let active = true;
-    void service.listTestModules(1, caseType).then((modules) => {
-      if (active) setModuleTree(toModuleNodes(modules));
-    });
+    void service.listTestModules(1, caseType)
+      .then((modules) => {
+        if (active) setModuleTree(toModuleNodes(modules));
+      })
+      .catch(() => {
+        // 后台刷新失败时保留当前目录树，已成功的删除无需重新提交。
+      });
     return () => {
       active = false;
     };
@@ -290,27 +301,20 @@ export function ModuleTreePanel({
   };
 
   const deleteNode = async () => {
-    // 删除模块：若当前选中项在被删子树内则重置为“全部模块”。
-    if (!dialog || dialog.type !== 'delete') return;
-
-    const currentDialog = dialog;
+    if (dialog?.type !== 'delete' || isMutating) return;
+    const node = findNode(moduleTree, dialog.node.id) ?? dialog.node;
+    const deletedIds = new Set(collectModuleIds(node));
     setIsMutating(true);
-    setModuleTree((nodes) => removeNode(nodes, currentDialog.node.id));
-    setExpandedNodeIds((currentIds) => {
-      const nextIds = new Set(currentIds);
-      nextIds.delete(currentDialog.node.id);
-      return nextIds;
-    });
-    if (selectedModule === currentDialog.node.id || findNode([currentDialog.node], selectedModule)) {
-      onSelect('all');
-    }
     try {
-      await service.deleteTestModule(currentDialog.node.id);
-      await reloadModules();
+      await service.deleteTestModule(node.id, { deleteCases: true });
+      // 等事务成功后再更新树和筛选，失败时用户可在同一位置重试。
+      setModuleTree((nodes) => removeNode(nodes, node.id));
+      setExpandedNodeIds((currentIds) => new Set([...currentIds].filter((id) => !deletedIds.has(id))));
+      onDeleted(deletedIds);
       setDialog(null);
+      void message.success('目录已删除');
     } catch (error) {
-      await reloadModules().catch(() => undefined);
-      void message.error(error instanceof Error ? error.message : '删除模块失败');
+      void message.error(error instanceof Error ? error.message : '删除目录失败');
     } finally {
       setIsMutating(false);
     }
@@ -501,17 +505,18 @@ export function ModuleTreePanel({
       </Modal>
 
       <Modal
-        title="删除模块"
+        title="删除目录"
         open={dialog?.type === 'delete'}
         destroyOnHidden
         okText="删除"
         cancelText="取消"
+        closable={!isMutating}
         okButtonProps={{ 'aria-label': '删除', danger: true, loading: isMutating }}
-        cancelButtonProps={{ 'aria-label': '取消' }}
+        cancelButtonProps={{ 'aria-label': '取消', disabled: isMutating }}
         onOk={deleteNode}
-        onCancel={() => setDialog(null)}
+        onCancel={() => { if (!isMutating) setDialog(null); }}
       >
-        确定删除“{dialog?.type === 'delete' ? dialog.node.label : ''}”及其子目录吗？
+        「{dialog?.type === 'delete' ? dialog.node.label : ''}」、其所有子目录和这些目录中的测试用例将被永久删除。确定继续吗？
       </Modal>
     </aside>
   );

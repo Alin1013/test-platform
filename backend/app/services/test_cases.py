@@ -3,7 +3,7 @@
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import InstrumentedAttribute, Session, selectinload
 
 from ..models import ApiCaseDetails, Module, TestCase, UiCaseDetails, User
@@ -148,8 +148,8 @@ def update_module(session: Session, module_id: str, payload: TestModuleUpdate) -
     return _serialize_module(module)
 
 
-def delete_module(session: Session, module_id: str) -> None:
-    """删除模块及其全部子孙模块；含用例的模块拒绝删除。"""
+def delete_module(session: Session, module_id: str, *, delete_cases: bool = False) -> None:
+    """删除模块及其子孙目录；仅在调用方明确指定时一并删除归属用例。"""
     # 删除前沿用移动的锁范围，防止已经移出的子目录仍被旧的子树快照删除。
     _lock_scope_for_module(session, module_id)
 
@@ -163,12 +163,11 @@ def delete_module(session: Session, module_id: str) -> None:
         module_ids.extend(children)
         index += 1
 
-    existing_case = session.scalar(
-        select(TestCase.id)
-        .where(TestCase.module_id.in_(module_ids))
-        .limit(1)
-    )
-    if existing_case is not None:
+    cases_in_subtree = TestCase.module_id.in_(module_ids)
+    if delete_cases:
+        # 先删用例再删目录；外键清理自动化详情和依赖引用，执行快照独立保留。
+        session.execute(delete(TestCase).where(cases_in_subtree))
+    elif session.scalar(select(TestCase.id).where(cases_in_subtree).limit(1)) is not None:
         raise HTTPException(
             status_code=409,
             detail="包含测试用例的模块不能删除",
@@ -176,6 +175,7 @@ def delete_module(session: Session, module_id: str) -> None:
 
     for descendant_id in reversed(module_ids):
         session.delete(session.get(Module, descendant_id))
+    # 用例删除与目录删除共用事务，任一步失败时整体回滚。
     session.commit()
 
 

@@ -480,8 +480,10 @@ export function createApiPlatformService({
       return mapModule(module);
     },
 
-    async deleteTestModule(moduleId: string) {
-      await request(`/modules/${encodeURIComponent(moduleId)}`, { method: 'DELETE' });
+    async deleteTestModule(moduleId, options) {
+      // 只有已确认同步删除用例的调用才向服务端开启级联。
+      const query = options?.deleteCases ? '?delete_cases=true' : '';
+      await request(`/modules/${encodeURIComponent(moduleId)}${query}`, { method: 'DELETE' });
     },
 
     async getTestCaseFilterOptions(type?: TestCaseType) {

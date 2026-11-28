@@ -66,9 +66,10 @@ def update_module(
 def delete_module(
     module_id: str,
     session: Annotated[Session, Depends(get_session)],
+    delete_cases: bool = False,
 ) -> Response:
-    """DELETE /modules/{id}：删除空模块。"""
-    test_cases.delete_module(session, module_id)
+    """DELETE /modules/{id}：显式传入 delete_cases=true 时，同步删除目录下的用例。"""
+    test_cases.delete_module(session, module_id, delete_cases=delete_cases)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

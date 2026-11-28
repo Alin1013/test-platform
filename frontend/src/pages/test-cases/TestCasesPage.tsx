@@ -167,6 +167,7 @@ export function TestCasesPage() {
   const [selectedStorageIds, setSelectedStorageIds] = useState<Key[]>([]);
   const [modulePanelWidth, setModulePanelWidth] = useState(248);
   const [moduleRefreshToken, setModuleRefreshToken] = useState(0);
+  const [caseRefreshToken, setCaseRefreshToken] = useState(0);
   const [isModulePanelCollapsed, setIsModulePanelCollapsed] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
@@ -215,7 +216,7 @@ export function TestCasesPage() {
     return () => {
       active = false;
     };
-  }, [page, pageSize, query, service]);
+  }, [caseRefreshToken, page, pageSize, query, service]);
 
   useEffect(() => {
     let active = true;
@@ -226,7 +227,7 @@ export function TestCasesPage() {
     return () => {
       active = false;
     };
-  }, [service, type]);
+  }, [caseRefreshToken, service, type]);
 
   useEffect(() => {
     // 筛选条件变化时回到第一页并清空选中项。
@@ -258,6 +259,14 @@ export function TestCasesPage() {
     const nextRows = await refreshRows();
     await refreshFilterOptions();
     return nextRows;
+  };
+
+  /** 删除子树后清理失效的选择并刷新目录和用例，即使当前目录筛选未变化。 */
+  const handleModuleDeleted = (moduleIds: ReadonlySet<string>) => {
+    setSelectedModule((current) => moduleIds.has(current) ? 'all' : current);
+    setSelectedStorageIds([]);
+    setModuleRefreshToken((current) => current + 1);
+    setCaseRefreshToken((current) => current + 1);
   };
 
   const deleteCases = (cases: TestCaseRecord[]) => {
@@ -654,6 +663,7 @@ export function TestCasesPage() {
           caseType={type}
           refreshToken={moduleRefreshToken}
           onSelect={setSelectedModule}
+          onDeleted={handleModuleDeleted}
           onWidthChange={setModulePanelWidth}
           onCollapse={() => setIsModulePanelCollapsed(true)}
         />
