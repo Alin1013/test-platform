@@ -11,7 +11,7 @@ import {
 } from '@ant-design/icons';
 import { App, Button, Empty, Select, Space, Table, Tag } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AppPagination, PAGINATION_PAGE_SIZE_OPTIONS } from '../../components/common';
 import { usePlatformService } from '../../services/PlatformServiceContext';
 import type {
@@ -34,9 +34,11 @@ interface XMindReviewViewProps {
   modules: TestModule[];
   /** 审核字段变更后回传刷新后的任务详情（由父页面维护选中任务状态）。 */
   onTaskChange: (detail: XMindTaskDetail) => void;
+  /** 入库成功时由父页面结束当前任务的审核。 */
+  onMergeSuccess: () => void;
 }
 
-export function XMindReviewView({ task, modules, onTaskChange }: XMindReviewViewProps) {
+export function XMindReviewView({ task, modules, onTaskChange, onMergeSuccess }: XMindReviewViewProps) {
   const service = usePlatformService();
   const { message, modal } = App.useApp();
   const flatModules = useMemo<FlatModule[]>(() => flattenModules(modules), [modules]);
@@ -48,6 +50,7 @@ export function XMindReviewView({ task, modules, onTaskChange }: XMindReviewView
   const [updatingCaseId, setUpdatingCaseId] = useState<string | null>(null);
   const [approving, setApproving] = useState<'all' | 'selected' | null>(null);
   const [merging, setMerging] = useState(false);
+  const reviewActive = useRef(false);
   // 合并目标模块：整任务共用一个，所有通过的用例统一入库到该模块。
   const [targetModuleId, setTargetModuleId] = useState<string>('');
 
@@ -69,6 +72,12 @@ export function XMindReviewView({ task, modules, onTaskChange }: XMindReviewView
   // 审核接口返回整份任务详情，避免同一页面的并行修改相互覆盖。
   const reviewBusy = approving !== null || updatingCaseId !== null || merging;
   const canApproveAll = !reviewBusy && passedCount < currentCases.length;
+
+  useLayoutEffect(() => {
+    // 离开当前详情或切换任务后，尚未结束的合并请求不应改变用户的新页面。
+    reviewActive.current = true;
+    return () => { reviewActive.current = false; };
+  }, []);
 
   useEffect(() => {
     // 删除当前页最后一条用例后收敛到仍然存在的页，避免出现空白表格。
@@ -244,10 +253,10 @@ export function XMindReviewView({ task, modules, onTaskChange }: XMindReviewView
     setMerging(true);
     try {
       const result = await service.confirmXMindTask(task.id, { moduleId: targetModuleId });
-      // confirmXMindTask 返回合并结果而非任务详情；任务已置为 COMPLETED，
-      // 这里用最新模块拼出刷新后的任务详情回传父页面，并在弹窗中提示合并条数。
+      // 同步任务状态，即使用户已在请求期间手动返回任务列表，也能看到合并结果。
       onTaskChange({ ...task, status: 'COMPLETED', moduleMapping: {} });
       message.success(`已合并 ${result.saved_cases.length} 条通过用例到用例库`);
+      if (reviewActive.current) onMergeSuccess();
     } catch (reason: unknown) {
       message.error(reason instanceof Error ? reason.message : '合并用例失败');
     } finally {

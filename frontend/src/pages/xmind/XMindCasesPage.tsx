@@ -1,7 +1,7 @@
 /**
  * 审核测试点页：独立路由 /xmind-cases，专注「待审核」XMind 任务的用例审核与合并入库。
  * 与用例生成器（/xmind）解耦：从生成器的「审核」按钮以 ?taskId= 深链直达某个任务；
- * 进入后若未指定深链，默认选中任务列表中的首个待审核任务，便于直接开始审核。
+ * 没有 taskId 时展示任务列表，合并成功后返回列表继续审核。
  */
 import { ArrowLeftOutlined, AuditOutlined, ReloadOutlined } from '@ant-design/icons';
 import { Alert, Button, Empty, Skeleton, Table } from 'antd';
@@ -17,7 +17,7 @@ import { flattenModules, formatTaskTimestamp, taskStatus, type FlatModule } from
 import './xmind.css';
 
 export function XMindCasesPage() {
-  // 路由跳转与 ?taskId= 深链解析；默认选中首个待审核任务。
+  // 用 taskId 区分任务列表和单个任务的审核详情。
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const service = usePlatformService();
@@ -93,12 +93,17 @@ export function XMindCasesPage() {
   }, [detail?.status, selectedTaskId, service]);
 
   const handleTaskChange = useCallback((nextDetail: XMindTaskDetail) => {
-    // 审核字段变更/合并后回传最新详情，并同步任务列表中的状态（如合并后变为 COMPLETED）。
+    // 审核字段变更或合并后，同步当前详情和任务列表中的状态。
     setDetail((current) => (current?.id === nextDetail.id ? nextDetail : current));
     setTasks((current) =>
       current?.map((item) => (item.id === nextDetail.id ? { ...item, status: nextDetail.status } : item)) ?? current,
     );
   }, []);
+
+  const handleMergeSuccess = () => {
+    // 合并后的详情不可再审核，替换当前历史记录并通过查询参数变化刷新任务列表。
+    navigate('/xmind-cases', { replace: true });
+  };
 
   const openReview = (task: XMindTaskRecord) => {
     // 行内「审核」仅对待审核任务可用，点击跳转本页并带 taskId 深链。
@@ -190,7 +195,13 @@ export function XMindCasesPage() {
 
       {/* 新任务加载完成前不显示上一任务的审核按钮，也不沿用其模块选择。 */}
       {hasDeepLink && detail?.id === deepTaskId && detail.status === 'WAITING_REVIEW' ? (
-        <XMindReviewView key={deepTaskId} task={detail} modules={modules} onTaskChange={handleTaskChange} />
+        <XMindReviewView
+          key={deepTaskId}
+          task={detail}
+          modules={modules}
+          onTaskChange={handleTaskChange}
+          onMergeSuccess={handleMergeSuccess}
+        />
       ) : null}
     </section>
   );
